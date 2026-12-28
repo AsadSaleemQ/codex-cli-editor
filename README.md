@@ -4,6 +4,8 @@
 
 Click to place the cursor, select with the mouse or keyboard, copy and cut, paste text or images, undo and redo, and navigate long drafts like a desktop chat composer.
 
+Scroll history with the mouse wheel or touchpad, or use the clickable terminal toolbar arrow buttons. On first use with a legacy bridge, choose full-screen or inline mode; use **Change Scroll Mode** to change it later. With an older bridge, use `Page Up` / `Page Down` in full-screen mode or `Shift+Page Up` / `Shift+Page Down` in inline mode.
+
 One repository ships the complete Codex-only product: an enhanced Codex build, the `codex-cli-editor` launcher, and the `asadsaleemq.codex-cli-editor` VS Code extension. Codex CLI Editor supports Codex CLI exclusively and does not manage any other command-line assistant.
 
 **Codex CLI Editor** is the product and technical identity everywhere. Machine-readable locations use the equivalent slug or identifier forms: `codex-cli-editor`, `asadsaleemq.codex-cli-editor`, `codexCliEditor.*`, and `%LOCALAPPDATA%\CodexCLIEditor`.
@@ -37,8 +39,10 @@ One repository ships the complete Codex-only product: an enhanced Codex build, t
 | Click | Place the prompt cursor. |
 | Click and drag | Select prompt text across lines. |
 | Double-click / triple-click | Select a word / line. |
-| Mouse wheel / touchpad | Hand scrolling back to VS Code terminal history; the next edit restores prompt interaction. |
+| Mouse wheel / touchpad | Native Codex scrolling in full-screen mode; handoff to VS Code terminal history in inline mode, with the next edit restoring prompt interaction. |
 | Completed response selection | Select and copy terminal output normally when the prompt is empty. |
+
+Native Codex 0.180.0 already supports mouse selection, undo/redo, and full-screen scrolling. Its [keymap](https://github.com/openai/codex/blob/cc8ab2ea5654c15673ca3095fee461c88429a0c3/codex-rs/tui/src/keymap.rs) maps `Ctrl+A` to line start; the editor adds complete-draft selection and smart text/image paste.
 
 ## Capabilities
 
@@ -140,3 +144,7 @@ Release assets are reproducibly built, hash-checked, provenance-attested, and fi
 ## Project boundary
 
 Codex CLI Editor is an independent modified build and is not affiliated with or endorsed by OpenAI or Microsoft. Codex source is used under Apache-2.0.
+
+## Status
+
+The 0.2.4 candidate targets Codex 0.180.0 and extension 0.4.2, including clickable terminal toolbar arrows for history navigation. The latest signed release remains 0.2.3 for Codex 0.172.0. The candidate has not yet received live terminal verification.

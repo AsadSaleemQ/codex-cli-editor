@@ -27,7 +27,14 @@ function readCodexState(directory, terminalPid, io = fs, isAlive = processIsAliv
       const record = JSON.parse(io.readFileSync(file, 'utf8'));
       if (record.schema_version !== 1 || !isAlive(record.pid)) continue;
       if (!Array.isArray(record.console_pids) || !record.console_pids.includes(terminalPid)) continue;
-      matches.push({ matched: true, active: record.prompt_active === true, mtime: io.statSync(file).mtimeMs });
+      matches.push({
+        matched: true,
+        active: record.prompt_active === true,
+        fullscreenTranscript: record.fullscreen_transcript === undefined
+          ? undefined
+          : record.fullscreen_transcript === true,
+        mtime: io.statSync(file).mtimeMs
+      });
     } catch (_) {
       // A writer may be replacing the record. Falling back is always safe.
     }
@@ -77,14 +84,68 @@ async function smartPaste(vscode) {
   );
 }
 
+async function chooseScrollMode(vscode, terminal, legacyModes) {
+  let mode = legacyModes.get(terminal);
+  if (!mode) {
+    mode = {};
+    legacyModes.set(terminal, mode);
+  }
+  if (!mode.pending) {
+    mode.pending = Promise.resolve(vscode.window.showQuickPick([
+      { label: 'Full-screen Codex chat (Page Up / Page Down)', fullscreen: true },
+      { label: 'VS Code terminal scrollback', fullscreen: false }
+    ], { title: 'Choose how to scroll this Codex terminal' })).then((choice) => {
+      if (choice && vscode.window.activeTerminal === terminal) mode.fullscreen = choice.fullscreen;
+    }).finally(() => {
+      mode.pending = undefined;
+    });
+  }
+  await mode.pending;
+}
+
+async function scrollTranscript(vscode, legacyModes, terminalCommand, pageSequence) {
+  let state = await activeCodexState(vscode);
+  const terminal = state.terminal;
+  if (!terminal || terminal !== vscode.window.activeTerminal) return;
+
+  let legacyFullscreen = legacyModes.get(terminal)?.fullscreen;
+  if (pageSequence && state.active && state.fullscreenTranscript === undefined && legacyFullscreen === undefined) {
+    await chooseScrollMode(vscode, terminal, legacyModes);
+    legacyFullscreen = legacyModes.get(terminal)?.fullscreen;
+    if (legacyFullscreen === undefined || terminal !== vscode.window.activeTerminal) return;
+    state = await activeCodexState(vscode);
+    if (terminal !== state.terminal || terminal !== vscode.window.activeTerminal) return;
+  }
+
+  const fullscreen = state.fullscreenTranscript ?? (state.matched && legacyFullscreen);
+  if (fullscreen) {
+    if (state.active && pageSequence) terminal.sendText(pageSequence, false);
+    return;
+  }
+  await vscode.commands.executeCommand(terminalCommand);
+}
+
 function activate(context, vscode = require('vscode')) {
+  const legacyModes = new WeakMap();
   context.subscriptions.push(
     vscode.commands.registerCommand('codexCliEditor.promptHome', () =>
       route(vscode, '\u001b[1;5H', 'workbench.action.terminal.scrollToTop')),
     vscode.commands.registerCommand('codexCliEditor.promptEnd', () =>
       route(vscode, '\u001b[1;5F', 'workbench.action.terminal.scrollToBottom')),
     vscode.commands.registerCommand('codexCliEditor.smartPaste', () =>
-      smartPaste(vscode))
+      smartPaste(vscode)),
+    vscode.commands.registerCommand('codexCliEditor.wheelUp', () =>
+      scrollTranscript(vscode, legacyModes, 'workbench.action.terminal.scrollUpPage', '\u001b[5~')),
+    vscode.commands.registerCommand('codexCliEditor.wheelDown', () =>
+      scrollTranscript(vscode, legacyModes, 'workbench.action.terminal.scrollDownPage', '\u001b[6~')),
+    vscode.commands.registerCommand('codexCliEditor.jumpToLatest', () =>
+      scrollTranscript(vscode, legacyModes, 'workbench.action.terminal.scrollToBottom')),
+    vscode.commands.registerCommand('codexCliEditor.changeScrollMode', async () => {
+      const state = await activeCodexState(vscode);
+      if (state.active && state.fullscreenTranscript === undefined && state.terminal === vscode.window.activeTerminal) {
+        await chooseScrollMode(vscode, state.terminal, legacyModes);
+      }
+    })
   );
 }
 

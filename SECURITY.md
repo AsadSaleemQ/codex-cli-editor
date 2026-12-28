@@ -12,6 +12,8 @@ Do not open a public issue for a suspected vulnerability. Use GitHub's private v
 
 The release manifest signs the Codex CLI Editor VSIX as an artifact. Its prompt-navigation commands send fixed Ctrl+Home and Ctrl+End escape sequences to the active terminal. Its smart-paste command reads clipboard text only to choose between VS Code text paste and terminal-native image paste; it does not store or transmit clipboard, prompt, or transcript content. VS Code user or profile keybindings determine whether those commands receive the corresponding chords.
 
+The scroll controls call VS Code's terminal commands for scrollback. Full-screen transcript paging sends only the fixed Page Up (`ESC [ 5 ~`) and Page Down (`ESC [ 6 ~`) sequences, without a newline. It requires a live bridge record for the active terminal's process, an active Codex prompt, and a full-screen mode reported by the bridge or selected for a legacy bridge. The extension rechecks that the terminal is still active before sending. Scroll routing accesses bridge metadata and never reads terminal output or transcript content.
+
 Codex CLI Editor protects against release-asset substitution, network/CDN tampering, cached-manifest corruption, sequence rollback, unsafe PATH discovery, shim recursion, and incompatible enhanced activation. It does not claim to protect against arbitrary code already executing as the same Windows user.
 
 Native target discovery accepts canonical `.exe` paths or resolves official npm shims through exact package names and fixed native-binary locations. Codex CLI Editor never executes a discovered `.cmd`, `.bat`, or `.ps1` wrapper; the first matching unknown package or arbitrary script is rejected so discovery cannot silently change PATH semantics.

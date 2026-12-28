@@ -23,6 +23,8 @@ Codex CLI Editor combines the VS Code extension in this package with an enhanced
 | `Ctrl+Z` | Undo the last prompt edit. | Enhanced Codex |
 | `Ctrl+Shift+Z` | Redo the last undone prompt edit. | Enhanced Codex |
 | `Backspace` / `Delete` | Delete the complete selected range. | Enhanced Codex |
+| `Shift+Page Up` / `Shift+Page Down` | Scroll one page. | VS Code terminal scrollback on Windows |
+| `Page Up` / `Page Down` | Scroll one page. | Full-screen Codex chat |
 
 ## Mouse and scrolling
 
@@ -32,15 +34,20 @@ Codex CLI Editor combines the VS Code extension in this package with an enhanced
 | Click and drag | Select prompt text across lines. |
 | Double-click / triple-click | Select a word / line. |
 | Mouse wheel / touchpad | Hand scrolling back to VS Code terminal history; the next edit restores prompt interaction. |
+| `Shift` + mouse wheel | Try this when a terminal application captures the wheel and you want VS Code scrollback. |
+
+Use the **↑** and **↓** buttons in the Terminal panel or terminal editor title to scroll the active terminal one page. **Wheel Up (Older Chat)**, **Wheel Down (Newer Chat)**, and **Jump to Latest (Terminal Scrollback)** are also available from the terminal context menu and the Command Palette. Jump to Latest returns to the bottom of VS Code scrollback.
+
+The page buttons use VS Code scrollback in normal terminals and Codex's page keys in a supported full-screen Codex chat. If an older enhanced Codex session asks which mode to use, choose **Full-screen Codex chat (Page Up / Page Down)** or **VS Code terminal scrollback**. The choice lasts for that terminal in the current VS Code session. Use **Change Scroll Mode (Older Codex)** to change it.
 
 ## Extension runtime
 
 | Item | Runtime behavior |
 |---|---|
-| Public commands | `codexCliEditor.promptHome`, `codexCliEditor.promptEnd`, `codexCliEditor.smartPaste` |
-| Activation | Lazy `onCommand` activation when one of the four registered command IDs is invoked—normally by `Ctrl+Home`, `Ctrl+End`, or `Ctrl+V` while a terminal has focus. |
+| Activation | Lazy `onCommand` activation when a keyboard shortcut, scroll control, or extension command is invoked. |
 | Prompt navigation | Sends fixed xterm Ctrl+Home / Ctrl+End sequences only when a matching live enhanced-Codex prompt owns input; otherwise uses VS Code's terminal-history commands. |
 | Smart Paste | Runs only for a matching live enhanced-Codex session. Non-empty text uses VS Code terminal paste; otherwise the extension forwards `Ctrl+V` for Codex image paste. Other terminals use normal VS Code paste. |
+| Scrolling | Calls VS Code's built-in terminal scrolling commands. Full-screen Codex paging sends fixed Page Up / Page Down sequences only to the matching active enhanced Codex terminal. |
 | Background activity | None. No startup activation, polling, status-bar process, telemetry, or network request. |
 
 ## Compatibility

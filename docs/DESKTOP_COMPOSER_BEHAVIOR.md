@@ -33,6 +33,18 @@ capture so VS Code can scroll its native terminal history. The first wheel event
 handoff; continue the same gesture to scroll. The next keyboard or paste event restores mouse
 capture for composer click/drag editing.
 
+The Terminal panel and terminal editor title have up and down arrows that page through the active
+terminal. The terminal context menu and Command Palette also offer **Wheel Up (Older Chat)**,
+**Wheel Down (Newer Chat)**, and **Jump to Latest (Terminal Scrollback)**. On Windows, VS Code's
+existing `Shift+Page Up` and `Shift+Page Down` shortcuts page through terminal scrollback. If the
+terminal application handles the wheel, try `Shift` + wheel for scrollback.
+
+In a full-screen Codex transcript, the arrows send `Page Up` and `Page Down` when the extension
+can verify an active Codex session. With an older Codex bridge, the first arrow click offers a
+choice between full-screen chat and VS Code scrollback. Use **Change Scroll Mode (Older Codex)**
+to change the choice for that terminal. **Jump to Latest (Terminal Scrollback)** goes to the bottom
+of VS Code history.
+
 When an assistant turn finishes in the normal chat view and the composer is empty, Codex also
 releases mouse capture. This lets VS Code select and copy completed transcript text immediately,
 without requiring a wheel event first. If the composer contains a draft or an alternate-screen

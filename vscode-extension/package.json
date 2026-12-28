@@ -2,7 +2,7 @@
   "name": "codex-cli-editor",
   "displayName": "Codex CLI Editor",
   "description": "Codex CLI Editor turns enhanced Codex terminals into chat-style editors while preserving native behavior everywhere else.",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "publisher": "asadsaleemq",
   "license": "Apache-2.0",
   "repository": {
@@ -21,19 +21,49 @@
   "activationEvents": [
     "onCommand:codexCliEditor.promptHome",
     "onCommand:codexCliEditor.promptEnd",
-    "onCommand:codexCliEditor.smartPaste"
+    "onCommand:codexCliEditor.smartPaste",
+    "onCommand:codexCliEditor.wheelUp",
+    "onCommand:codexCliEditor.wheelDown",
+    "onCommand:codexCliEditor.jumpToLatest",
+    "onCommand:codexCliEditor.changeScrollMode"
   ],
   "main": "./extension.js",
   "contributes": {
     "commands": [
       { "command": "codexCliEditor.promptHome", "title": "Codex CLI Editor: Prompt Start" },
       { "command": "codexCliEditor.promptEnd", "title": "Codex CLI Editor: Prompt End" },
-      { "command": "codexCliEditor.smartPaste", "title": "Codex CLI Editor: Smart Paste" }
+      { "command": "codexCliEditor.smartPaste", "title": "Codex CLI Editor: Smart Paste" },
+      { "command": "codexCliEditor.wheelUp", "title": "Wheel Up (Older Chat)", "category": "Codex CLI Editor", "icon": "$(arrow-up)" },
+      { "command": "codexCliEditor.wheelDown", "title": "Wheel Down (Newer Chat)", "category": "Codex CLI Editor", "icon": "$(arrow-down)" },
+      { "command": "codexCliEditor.jumpToLatest", "title": "Jump to Latest (Terminal Scrollback)", "category": "Codex CLI Editor" },
+      { "command": "codexCliEditor.changeScrollMode", "title": "Change Scroll Mode (Older Codex)", "category": "Codex CLI Editor" }
     ],
     "keybindings": [
       { "command": "codexCliEditor.promptHome", "key": "ctrl+home", "when": "terminalFocus" },
       { "command": "codexCliEditor.promptEnd", "key": "ctrl+end", "when": "terminalFocus" },
       { "command": "codexCliEditor.smartPaste", "key": "ctrl+v", "when": "terminalFocus" }
-    ]
+    ],
+    "menus": {
+      "view/title": [
+        { "command": "codexCliEditor.wheelUp", "when": "view == terminal", "group": "navigation@0" },
+        { "command": "codexCliEditor.wheelDown", "when": "view == terminal", "group": "navigation@1" }
+      ],
+      "editor/title": [
+        { "command": "codexCliEditor.wheelUp", "when": "resourceScheme == vscode-terminal", "group": "navigation@0" },
+        { "command": "codexCliEditor.wheelDown", "when": "resourceScheme == vscode-terminal", "group": "navigation@1" }
+      ],
+      "terminal/context": [
+        { "command": "codexCliEditor.wheelUp", "group": "codexCliEditor@1" },
+        { "command": "codexCliEditor.wheelDown", "group": "codexCliEditor@2" },
+        { "command": "codexCliEditor.jumpToLatest", "group": "codexCliEditor@3" },
+        { "command": "codexCliEditor.changeScrollMode", "group": "codexCliEditor@4" }
+      ],
+      "commandPalette": [
+        { "command": "codexCliEditor.wheelUp", "when": "terminalIsOpen" },
+        { "command": "codexCliEditor.wheelDown", "when": "terminalIsOpen" },
+        { "command": "codexCliEditor.jumpToLatest", "when": "terminalIsOpen" },
+        { "command": "codexCliEditor.changeScrollMode", "when": "terminalIsOpen" }
+      ]
+    }
   }
 }

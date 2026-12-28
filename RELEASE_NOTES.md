@@ -1,3 +1,9 @@
+# Codex CLI Editor v0.2.4 candidate
+
+- Targets Codex CLI 0.180.0 and extension 0.4.2, including clickable terminal toolbar arrows for history navigation.
+- On first use with a legacy bridge, select full-screen or inline scrolling; **Change Scroll Mode** changes the selection later.
+- Candidate validation and live terminal acceptance are pending. The latest signed release remains 0.2.3.
+
 # Codex CLI Editor v0.2.3
 
 - Adds signed enhanced-mode support for Codex CLI 0.172.0 on Windows x64.
