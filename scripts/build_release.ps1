@@ -4,16 +4,16 @@ param(
     [Parameter(Mandatory)] [uint64] $ManifestSequence,
     [Parameter(Mandatory)] [uint64] $ExpiresUnix,
     [uint64] $IssuedUnix = 0,
-    [ValidateSet('0.172.0')] [string] $CodexVersion = '0.172.0',
+    [ValidateSet('0.180.0')] [string] $CodexVersion = '0.180.0',
     [string] $Repository = 'AsadSaleemQ/codex-cli-editor',
     [string[]] $VsCodeVersions = @('1.134.0', '1.135.0', '1.137.0')
 )
 
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$upstreamCommit = '3d86e43b075adeba2193ec5c22ac92f55afd82e6'
-$patch = Join-Path $root 'patches\codex\rust-v0.172.0\0001-desktop-composer.patch'
-$expectedPatchSha256 = '82e78427c8623ab3f9bcbeaa9d93856f6caad08fca2b0b72fd9985023f9b974a'
+$upstreamCommit = 'cc8ab2ea5654c15673ca3095fee461c88429a0c3'
+$patch = Join-Path $root 'patches\codex\rust-v0.180.0\0001-desktop-composer.patch'
+$expectedPatchSha256 = '2ec558c04ec766ce26189b66b72d815bb700e1a960bf0e3098e52854da691d89'
 $work = Join-Path $root ".work\release-$Version"
 $upstream = Join-Path $work 'codex'
 $artifacts = Join-Path $root '.artifacts'

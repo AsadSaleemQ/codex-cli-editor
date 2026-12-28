@@ -1,0 +1,650 @@
+diff --git a/codex-rs/tui/src/app.rs b/codex-rs/tui/src/app.rs
+index 3264dcf217a26edea15bf998aac3d1a685a5234e..9ee40ab8779035753d34da8ea7f60e45fffdf1b9 100644
+--- a/codex-rs/tui/src/app.rs
++++ b/codex-rs/tui/src/app.rs
+@@ -961,6 +961,32 @@ impl App {
+             tui.frame_requester().schedule_frame();
+             return Ok(AppRunControl::Continue);
+         }
++        let prompt_active = self.overlay.is_none()
++            && !self.chat_widget.is_read_only_view()
++            && !self.chat_widget.has_active_modal()
++            && !self.focused_sidebar_chooser(tui)
++            && !self.workspace_center_owns_input()
++            && !self.transcript_view.has_active_interaction();
++        if !tui.is_alt_screen_active() && cfg!(windows) {
++            let wheel = matches!(&event, TuiEvent::Mouse(mouse) if matches!(mouse.kind,
++                MouseEventKind::ScrollUp | MouseEventKind::ScrollDown));
++            let release = wheel
++                || !prompt_active
++                || (matches!(&event, TuiEvent::Draw)
++                    && self.chat_widget.composer_is_empty()
++                    && !self.chat_widget.is_agent_turn_running());
++            let edit = matches!(&event, TuiEvent::Key(key) if key.kind != KeyEventKind::Release)
++                || matches!(&event, TuiEvent::Paste(text) if !text.is_empty());
++            if (release || edit)
++                && let Err(err) = tui.set_inline_composer_capture(!release)
++            {
++                tracing::debug!(%err, "could not update inline composer mouse capture");
++            }
++        }
++        crate::vscode_bridge::set_input_state(
++            prompt_active,
++            tui.is_owned_screen() && tui.is_alt_screen_active(),
++        );
+         self.observe_pointer(tui, &event);
+         if Box::pin(sidebar_close::handle(self, tui, app_server, &event)).await {
+             return Ok(AppRunControl::Continue);
+@@ -1673,7 +1699,14 @@ impl App {
+                     }
+                 }
+                 TuiEvent::Mouse(mouse) => {
+-                    self.start_right_click_paste(tui, mouse, ClipboardPasteContext::Composer);
++                    if !tui.is_alt_screen_active()
++                        && self.chat_widget.prepare_composer_mouse(mouse)
++                        && self.chat_widget.handle_composer_mouse(mouse)
++                    {
++                        tui.frame_requester().schedule_frame();
++                    } else {
++                        self.start_right_click_paste(tui, mouse, ClipboardPasteContext::Composer);
++                    }
+                 }
+                 TuiEvent::FocusLost => {}
+             }
+diff --git a/codex-rs/tui/src/app/owned_transcript.rs b/codex-rs/tui/src/app/owned_transcript.rs
+index 552852dd8723f2588ad1db95ff44ed80df949735..d0c71e9a12d80b52e8f91033000fc8f6103fd5c4 100644
+--- a/codex-rs/tui/src/app/owned_transcript.rs
++++ b/codex-rs/tui/src/app/owned_transcript.rs
+@@ -264,7 +264,7 @@ impl App {
+         event: &TuiEvent,
+         copy: impl FnOnce(&mut tui::Tui, &str) -> Result<crate::clipboard_copy::CopyStatus, String>,
+     ) -> bool {
+-        let can_copy = tui.is_owned_screen()
++        let can_copy = (tui.is_owned_screen() || matches!(event, TuiEvent::Key(_)))
+             && self.overlay.is_none()
+             && !self.transcript_view.has_active_interaction();
+         let can_copy = can_copy || self.dot_composer_focused();
+diff --git a/codex-rs/tui/src/app/owned_transcript_input_tests.rs b/codex-rs/tui/src/app/owned_transcript_input_tests.rs
+index 08398ef722b75e34c73186e13ce8e63b6deebe2d..7f06c87707171a8bb439d9f19be40675fe3915d8 100644
+--- a/codex-rs/tui/src/app/owned_transcript_input_tests.rs
++++ b/codex-rs/tui/src/app/owned_transcript_input_tests.rs
+@@ -1119,7 +1119,7 @@ async fn modified_arrows_and_editor_chords_resume_composer_movement() -> Result<
+                     KeyCode::Left,
+                     KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+                 )],
+-                "Xalpha beta gamma",
++                "alpha beta X",
+             ),
+             (
+                 vec![
+@@ -1133,7 +1133,7 @@ async fn modified_arrows_and_editor_chords_resume_composer_movement() -> Result<
+                     KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
+                     KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL),
+                 ],
+-                "aXlpha beta gamma",
++                "alpha beta gammaX",
+             ),
+         ] {
+             app.chat_widget
+diff --git a/codex-rs/tui/src/bottom_pane/chat_composer.rs b/codex-rs/tui/src/bottom_pane/chat_composer.rs
+index 77aebaca45eb6e0acb24b42c32e98fd461fa4963..bc98ab6c17d30171427fb43c5d0d2ba9656796df 100644
+--- a/codex-rs/tui/src/bottom_pane/chat_composer.rs
++++ b/codex-rs/tui/src/bottom_pane/chat_composer.rs
+@@ -11,8 +11,10 @@
+ //! It edits [`TextArea`] and attachments, routes popup keys, makes completed slash commands atomic,
+ //! and handles Enter/newlines. It shows Luna Reserve's yellow arrow and detects unbracketed paste
+ //! bursts, especially on Windows. Paste timing uses Tokio's clock so asynchronous flush deadlines
+-//! and input classification share a clock, including in paused-time tests. Copy shortcuts and right
+-//! clicks preserve selected draft text.
++//! and input classification share a clock, including in paused-time tests. The non-Vim prompt
++//! supports desktop keyboard selection, and typing or pasting replaces the selection.
++//! Copy shortcuts and right clicks preserve selected text. On Windows, Ctrl+X removes the
++//! selected draft text after copying it to the clipboard.
+ //! Local recall retains full draft metadata for composer submissions and accepted command-line
+ //! initial prompts; transcript replay seeds earlier prompts separately. Recalled Cloud plugin and
+ //! connector mentions retain their targets, including for plugin labels with spaces.
+@@ -2184,7 +2186,7 @@ impl ChatComposer {
+         if self.draft.disable_paste_burst {
+             // When burst detection is disabled, treat IME/non-ASCII input as normal typing.
+             // In particular, do not retro-capture or buffer already-inserted prefix text.
+-            self.draft.textarea.input(input);
++            self.draft.textarea.composer_input(input);
+             let text_after = self.draft.textarea.text();
+             self.draft
+                 .pending_pastes
+@@ -2246,7 +2248,7 @@ impl ChatComposer {
+             self.apply_paste(pasted);
+         }
+         let elements_before = self.draft.textarea.element_payloads();
+-        self.draft.textarea.input(input);
++        self.draft.textarea.composer_input(input);
+         self.reconcile_deleted_elements(elements_before);
+         (InputResult::None, true)
+     }
+@@ -3924,7 +3926,7 @@ impl ChatComposer {
+             }
+             let started_edit = self.begin_direct_edit();
+             if self.draft.textarea.is_vim_replace_mode() {
+-                self.draft.textarea.input(input);
++                self.draft.textarea.composer_input(input);
+             }
+             self.draft.is_bash_mode = false;
+             if started_edit {
+@@ -3961,7 +3963,7 @@ impl ChatComposer {
+         } else {
+             let textarea = &mut self.draft.textarea;
+             let before_len = textarea.text().len();
+-            textarea.input(input);
++            textarea.composer_input(input);
+             // Check that the key inserted punctuation, since an editor binding can consume it.
+             if let Some((space, ch)) = completion_punctuation
+                 && textarea.text().len() == before_len + ch.len_utf8()
+@@ -9102,6 +9104,17 @@ mod tests {
+         assert!(!composer.is_in_paste_burst());
+     }
+ 
++    #[test]
++    fn ctrl_a_replaces_the_complete_prompt_through_composer_input() {
++        let (mut composer, _rx) = new_test_composer();
++        composer.insert_str("first line\nsecond line");
++        composer.draft.textarea.set_cursor(3);
++        composer.handle_key_event(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
++        composer.handle_key_event(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
++        composer.flush_pending_paste_burst();
++        assert_eq!(composer.current_text(), "x");
++    }
++
+     /// Behavior: a small explicit paste inserts text directly (no placeholder), and the submitted
+     /// text matches what is visible in the textarea.
+     #[test]
+diff --git a/codex-rs/tui/src/bottom_pane/chat_composer/mouse.rs b/codex-rs/tui/src/bottom_pane/chat_composer/mouse.rs
+index e706fec343cbf329180218129fee8be82071bcc8..c75ed16caa00a8346d634751f2100b3312ee889a 100644
+--- a/codex-rs/tui/src/bottom_pane/chat_composer/mouse.rs
++++ b/codex-rs/tui/src/bottom_pane/chat_composer/mouse.rs
+@@ -61,6 +61,32 @@ impl ChatComposer {
+         event: &TuiEvent,
+         copy: impl FnOnce(&str) -> Result<CopyStatus, String>,
+     ) -> Option<(usize, Result<CopyStatus, String>)> {
++        #[cfg(windows)]
++        if matches!(event, TuiEvent::Key(key) if key.kind == KeyEventKind::Press
++            && key.modifiers == KeyModifiers::CONTROL && key.code == KeyCode::Char('x'))
++            && self.draft.input_enabled
++            && !self.blocks_direct_input
++            && !self.query_active()
++        {
++            self.flush_pending_paste_burst();
++            let range = self.draft.textarea.mouse_selection_range()?;
++            let text = &self.draft.textarea.text()[range.clone()];
++            let count = text.chars().count();
++            let result =
++                arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text));
++            if let Err(error) = result {
++                return Some((count, Err(error.to_string())));
++            }
++            let started = self.begin_direct_edit();
++            let elements = self.draft.textarea.element_payloads();
++            self.draft.textarea.replace_range(range, "");
++            self.reconcile_deleted_elements(elements);
++            if started {
++                self.finish_edit();
++            }
++            self.sync_popups();
++            return Some((count, Ok(CopyStatus::Confirmed)));
++        }
+         let copy_requested = matches!(event, TuiEvent::Key(key) if crate::text_selection::is_copy_key(*key))
+             || matches!(event, TuiEvent::Mouse(mouse)
+                     if mouse.kind == MouseEventKind::Down(MouseButton::Right)
+diff --git a/codex-rs/tui/src/bottom_pane/startup.rs b/codex-rs/tui/src/bottom_pane/startup.rs
+index e52e2c9643da01af9ef282ed0503fa29ee2d5a46..839ae48cee222e4d5d72d652160e0af980ef6e11 100644
+--- a/codex-rs/tui/src/bottom_pane/startup.rs
++++ b/codex-rs/tui/src/bottom_pane/startup.rs
+@@ -6,8 +6,10 @@
+ 
+ use std::time::Instant;
+ 
++use crossterm::event::KeyCode;
+ use crossterm::event::KeyEvent;
+ use crossterm::event::KeyEventKind;
++use crossterm::event::KeyModifiers;
+ 
+ use super::BottomPane;
+ use super::ComposerDraftSnapshot;
+@@ -52,7 +54,11 @@ impl BottomPane {
+     /// Return whether a key is bound only to local startup-safe text editing.
+     pub(crate) fn is_safe_startup_editor_key(&self, key_event: KeyEvent) -> bool {
+         let editor = &self.keymap.editor;
+-        self.is_startup_cursor_key(key_event)
++        (matches!(
++            key_event.code,
++            KeyCode::Home | KeyCode::End | KeyCode::Left | KeyCode::Right
++        ) && key_event.modifiers.contains(KeyModifiers::CONTROL))
++            || self.is_startup_cursor_key(key_event)
+             || [
+                 &editor.insert_newline,
+                 &editor.delete_backward,
+diff --git a/codex-rs/tui/src/bottom_pane/textarea.rs b/codex-rs/tui/src/bottom_pane/textarea.rs
+index 42defbe3b8e39e9047c0c733a296158298464a31..9f0c942e09134056a2820ee3fe86ae92e3967dc2 100644
+--- a/codex-rs/tui/src/bottom_pane/textarea.rs
++++ b/codex-rs/tui/src/bottom_pane/textarea.rs
+@@ -730,6 +730,14 @@ impl TextArea {
+         self.end_of_line(self.cursor_pos)
+     }
+ 
++    pub(super) fn composer_input(&mut self, event: KeyEvent) {
++        if !self.vim_enabled && self.desktop_navigation(event) {
++            self.last_click = None;
++            return;
++        }
++        self.input(event);
++    }
++
+     pub fn input(&mut self, event: KeyEvent) {
+         // Only process key presses or repeats; ignore releases to avoid inserting
+         // characters on key-up events when modifiers are no longer reported.
+@@ -2743,6 +2751,18 @@ mod tests {
+         assert_eq!(t.text(), "a你");
+     }
+ 
++    #[test]
++    fn ctrl_a_selects_the_multiline_draft_and_typing_replaces_it() {
++        let mut t = TextArea::new();
++        t.insert_str("first\n日本語");
++        t.set_cursor(2);
++        t.composer_input(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
++        assert_eq!(t.mouse_selection_range(), Some(0..t.text().len()));
++        t.input(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
++        assert_eq!(t.text(), "x");
++        assert_eq!(t.mouse_selection_range(), None);
++    }
++
+     #[test]
+     fn delete_backward_and_forward_edges() {
+         let mut t = ta_with("abc");
+diff --git a/codex-rs/tui/src/bottom_pane/textarea/mouse.rs b/codex-rs/tui/src/bottom_pane/textarea/mouse.rs
+index 0052fb7aaa14e5df58f578c89c77989888f0899f..135630949722685fdb4b6128ce74095bd2abceb5 100644
+--- a/codex-rs/tui/src/bottom_pane/textarea/mouse.rs
++++ b/codex-rs/tui/src/bottom_pane/textarea/mouse.rs
+@@ -19,6 +19,67 @@ pub(super) struct MouseSelection {
+ }
+ 
+ impl TextArea {
++    pub(super) fn desktop_navigation(&mut self, event: KeyEvent) -> bool {
++        if !matches!(event.kind, KeyEventKind::Press | KeyEventKind::Repeat) {
++            return false;
++        }
++        let ctrl = event.modifiers == KeyModifiers::CONTROL;
++        let shift = event.modifiers == KeyModifiers::SHIFT;
++        let ctrl_shift = event.modifiers == (KeyModifiers::CONTROL | KeyModifiers::SHIFT);
++        let anchor = self.mouse_selection.as_ref().map_or(self.cursor_pos, |s| {
++            if self.cursor_pos <= s.origin.start {
++                s.origin.end
++            } else {
++                s.origin.start
++            }
++        });
++        let select_all = ctrl && event.code == KeyCode::Char('a');
++        if select_all {
++            self.set_cursor(self.text.len());
++        } else if shift || ctrl_shift {
++            match event.code {
++                KeyCode::Left if ctrl_shift => self.set_cursor(self.beginning_of_previous_word()),
++                KeyCode::Right if ctrl_shift => self.set_cursor(self.end_of_next_word()),
++                KeyCode::Left => self.move_cursor_left(),
++                KeyCode::Right => self.move_cursor_right(),
++                KeyCode::Up if shift => self.move_cursor_up(),
++                KeyCode::Down if shift => self.move_cursor_down(),
++                KeyCode::Home if ctrl_shift => self.set_cursor(0),
++                KeyCode::End if ctrl_shift => self.set_cursor(self.text.len()),
++                KeyCode::Home => self.move_cursor_to_beginning_of_line(false),
++                KeyCode::End => self.move_cursor_to_end_of_line(false),
++                _ => return false,
++            }
++        } else {
++            match event.code {
++                KeyCode::Home if ctrl => self.set_cursor(0),
++                KeyCode::End if ctrl => self.set_cursor(self.text.len()),
++                KeyCode::Left | KeyCode::Right if event.modifiers.is_empty() => {
++                    let Some(range) = self.mouse_selection_range() else {
++                        return false;
++                    };
++                    self.set_cursor(if event.code == KeyCode::Left {
++                        range.start
++                    } else {
++                        range.end
++                    });
++                }
++                _ => return false,
++            }
++            return true;
++        }
++        let anchor = if select_all { 0 } else { anchor };
++        self.mouse_selection = (self.cursor_pos != anchor).then_some(MouseSelection {
++            pending_copy: None,
++            primary_owner: None,
++            origin: anchor..anchor,
++            unit: SelectionUnit::Character,
++            dragging: false,
++            moved: true,
++        });
++        true
++    }
++
+     // Relabeling an atomic element only moves endpoints on or beyond its trailing edge.
+     pub(super) fn shift_selection_origin(&mut self, from: usize, delta: isize) {
+         if let Some(selection) = &mut self.mouse_selection {
+diff --git a/codex-rs/tui/src/chatwidget/interaction.rs b/codex-rs/tui/src/chatwidget/interaction.rs
+index 52ac30580a17d3712229ff6ff5ecefcde9cb944b..04f78bc2935467ac03fbd0017250ac5c52815a6c 100644
+--- a/codex-rs/tui/src/chatwidget/interaction.rs
++++ b/codex-rs/tui/src/chatwidget/interaction.rs
+@@ -320,7 +320,17 @@ impl ChatWidget {
+             return KeyEventAction::None;
+         }
+ 
+-        if self.handle_reasoning_shortcut(key_event) || self.handle_permission_shortcut(key_event) {
++        let extending_selection = !self.composer_is_empty()
++            && !self.composer_is_vim_enabled()
++            && key_event.modifiers == KeyModifiers::SHIFT
++            && matches!(
++                key_event.code,
++                KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down
++            );
++        if !extending_selection
++            && (self.handle_reasoning_shortcut(key_event)
++                || self.handle_permission_shortcut(key_event))
++        {
+             self.bottom_pane.clear_quit_shortcut_hint();
+             self.quit_shortcut_expires_at = None;
+             self.quit_shortcut_key = None;
+@@ -377,6 +387,7 @@ impl ChatWidget {
+         }
+ 
+         if key_event.kind == KeyEventKind::Press
++            && !extending_selection
+             && self.chat_keymap.edit_queued_message.is_pressed(key_event)
+             && (self.has_queued_follow_up_messages() || self.pending_image_submission.is_some())
+             && self.bottom_pane.no_modal_or_popup_active()
+diff --git a/codex-rs/tui/src/lib.rs b/codex-rs/tui/src/lib.rs
+index ce4c4166a3959481152a79c39b61ebacae3aa129..c8a8fb5d55ff64e39dd8e3934b49cfeef49448b4 100644
+--- a/codex-rs/tui/src/lib.rs
++++ b/codex-rs/tui/src/lib.rs
+@@ -287,6 +287,7 @@ mod updates_cache;
+ mod user_prompt;
+ mod version;
+ mod vim_search;
++mod vscode_bridge;
+ mod width;
+ mod windows_sandbox;
+ mod workspace_command;
+diff --git a/codex-rs/tui/src/startup_draft.rs b/codex-rs/tui/src/startup_draft.rs
+index 2d233d036df90e6471e68c4b849f11a6b0b54840..91dff98d6df748175c2be672cab820254ca963c4 100644
+--- a/codex-rs/tui/src/startup_draft.rs
++++ b/codex-rs/tui/src/startup_draft.rs
+@@ -554,6 +554,10 @@ impl StartupDraftPump {
+             tui.frame_requester()
+                 .schedule_frame_in(ChatComposer::recommended_paste_flush_delay());
+         }
++        crate::vscode_bridge::set_input_state(
++            self.bottom_pane.composer_input_enabled(),
++            /*fullscreen_transcript*/ false,
++        );
+         self.bottom_pane.pre_draw_tick();
+         let owned = tui.is_owned_screen();
+         let owned_layout = layout::OwnedStartupLayout::new(self);
+diff --git a/codex-rs/tui/src/startup_draft_tests.rs b/codex-rs/tui/src/startup_draft_tests.rs
+index 4c5511dccc48d04cf8318c81296c2154c41e8c2a..9f4e07cda70c6f75ebce76f46a0851c61fab6fb7 100644
+--- a/codex-rs/tui/src/startup_draft_tests.rs
++++ b/codex-rs/tui/src/startup_draft_tests.rs
+@@ -727,7 +727,10 @@ fn startup_draft_allows_local_editor_shortcuts_without_startup_actions() {
+             KeyEvent::new(KeyCode::Char('b'), KeyModifiers::ALT),
+             "first ".len(),
+         ),
+-        (KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL), 0),
++        (
++            KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL),
++            "first second".len(),
++        ),
+         (
+             KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL),
+             "first second".len(),
+diff --git a/codex-rs/tui/src/tui.rs b/codex-rs/tui/src/tui.rs
+index 72d7e01753dd6bb1353178899e6a8618d7972cd7..c09d82b18b9cd1e7e0bbd256e81b59d6d8fba99d 100644
+--- a/codex-rs/tui/src/tui.rs
++++ b/codex-rs/tui/src/tui.rs
+@@ -140,6 +140,8 @@ fn should_emit_notification(condition: NotificationCondition, terminal_focused:
+ 
+ impl Drop for Tui {
+     fn drop(&mut self) {
++        let _ = self.set_inline_composer_capture(false);
++        crate::vscode_bridge::finish();
+         if let Err(err) = self.clear_ambient_pet_image() {
+             tracing::debug!(error = %err, "failed to clear ambient pet image on TUI drop");
+         }
+@@ -351,6 +353,10 @@ fn restore_common(
+     handoff: TerminalHandoff,
+ ) -> Result<()> {
+     let mut first_error = ensure_virtual_terminal_processing().err();
++    #[cfg(all(windows, not(test)))]
++    if let Err(err) = windows_console::set_inline_mouse_capture(/*enabled*/ false) {
++        first_error.get_or_insert(err);
++    }
+     #[cfg(unix)]
+     let mouse_was_active = ALTERNATE_SCREEN.is_mouse_active();
+ 
+@@ -944,6 +950,13 @@ impl Tui {
+         self.primary_selection.load(Ordering::Relaxed)
+     }
+ 
++    pub(crate) fn set_inline_composer_capture(&self, active: bool) -> Result<()> {
++        debug_assert!(!active || !self.is_alt_screen_active());
++        #[cfg(all(windows, not(test)))]
++        windows_console::set_inline_mouse_capture(active)?;
++        Ok(())
++    }
++
+     /// Retain the mouse capture policy across temporary editor, suspend and panic handoffs.
+     /// Actual terminal capture is tracked by AlternateScreen so partial writes remain cleanable.
+     pub(crate) fn set_mouse_capture(&mut self, mouse_capture: MouseCapture) -> Result<()> {
+@@ -1171,6 +1184,9 @@ impl Tui {
+     {
+         let restore_modifier_reporting = self.shortcut_guide_reports_modifier_keys;
+         self.set_shortcut_guide_keyboard_mode(/*enabled*/ false);
++        crate::vscode_bridge::set_input_state(
++            /*prompt_active*/ false, /*fullscreen_transcript*/ false,
++        );
+ 
+         // Restore both screens' input modes before giving the terminal to an editor. Repaint the
+         // last frame on the alternate screen so separate-window editors leave Codex visible.
+@@ -1370,6 +1386,7 @@ impl Tui {
+         if !self.alt_screen_enabled {
+             return Ok(());
+         }
++        self.set_inline_composer_capture(/*active*/ false)?;
+         self.set_shortcut_guide_keyboard_mode(/*enabled*/ false);
+         self.terminal
+             .clear_frame_images(&mut self.retained_images)?;
+diff --git a/codex-rs/tui/src/tui/windows_console.rs b/codex-rs/tui/src/tui/windows_console.rs
+index a1752dc356c31b00a69f66416222437ecde76913..5299737ef92386dac0331a62ed152b345ad83e7d 100644
+--- a/codex-rs/tui/src/tui/windows_console.rs
++++ b/codex-rs/tui/src/tui/windows_console.rs
+@@ -1,5 +1,18 @@
++#[cfg(all(windows, not(test)))]
++use std::sync::atomic::AtomicBool;
++#[cfg(all(windows, not(test)))]
++use std::sync::atomic::Ordering;
++
+ #[cfg(windows)]
+ use crossterm::event::Win32InputMode;
++#[cfg(all(windows, not(test)))]
++use windows_sys::Win32::System::Console::ENABLE_MOUSE_INPUT;
++
++// A partial write still needs cleanup, and a later edit must be able to retry it.
++#[cfg(all(windows, not(test)))]
++static INLINE_MOUSE_CAPTURE: AtomicBool = AtomicBool::new(false);
++#[cfg(all(windows, not(test)))]
++static INLINE_MOUSE_CONFIGURED: AtomicBool = AtomicBool::new(false);
+ 
+ const ENABLE_VIRTUAL_TERMINAL_INPUT: u32 = 0x0200;
+ 
+@@ -13,6 +26,15 @@ pub(super) fn input_record_mode(mode: u32) -> u32 {
+     mode & !ENABLE_VIRTUAL_TERMINAL_INPUT
+ }
+ 
++#[cfg(all(windows, not(test)))]
++fn mouse_capture_mode(mode: u32, enabled: bool) -> u32 {
++    if enabled {
++        mode | ENABLE_MOUSE_INPUT
++    } else {
++        mode & !ENABLE_MOUSE_INPUT
++    }
++}
++
+ pub(super) fn restored_input_mode(mode: u32, original: VirtualTerminalInput) -> u32 {
+     match original {
+         VirtualTerminalInput::Enabled => mode | ENABLE_VIRTUAL_TERMINAL_INPUT,
+@@ -60,6 +82,41 @@ fn current_input_mode() -> Option<(windows_sys::Win32::Foundation::HANDLE, u32)>
+     Some((handle, mode))
+ }
+ 
++#[cfg(all(windows, not(test)))]
++pub(super) fn set_inline_mouse_capture(enabled: bool) -> std::io::Result<()> {
++    use std::io::Write;
++    use windows_sys::Win32::System::Console::SetConsoleMode;
++
++    let pending = INLINE_MOUSE_CAPTURE.load(Ordering::Relaxed);
++    if pending == enabled && (!enabled || INLINE_MOUSE_CONFIGURED.load(Ordering::Relaxed)) {
++        return Ok(());
++    }
++    let Some((handle, mode)) = current_input_mode() else {
++        return Ok(());
++    };
++    INLINE_MOUSE_CONFIGURED.store(false, Ordering::Relaxed);
++    if enabled {
++        INLINE_MOUSE_CAPTURE.store(true, Ordering::Relaxed);
++    }
++    let requested_mode = mouse_capture_mode(mode, enabled);
++    if requested_mode != mode && unsafe { SetConsoleMode(handle, requested_mode) } == 0 {
++        return Err(std::io::Error::last_os_error());
++    }
++    // Framed paste switches the console to VT input, which needs SGR mouse reports.
++    if mode & ENABLE_VIRTUAL_TERMINAL_INPUT != 0 {
++        let mut out = std::io::stdout().lock();
++        out.write_all(if enabled {
++            b"\x1b[?1000h\x1b[?1002h\x1b[?1006h"
++        } else {
++            b"\x1b[?1002l\x1b[?1000l\x1b[?1006l"
++        })?;
++        out.flush()?;
++    }
++    INLINE_MOUSE_CAPTURE.store(enabled, Ordering::Relaxed);
++    INLINE_MOUSE_CONFIGURED.store(enabled, Ordering::Relaxed);
++    Ok(())
++}
++
+ #[cfg(windows)]
+ pub(super) fn set_input_record_mode() -> std::io::Result<()> {
+     use windows_sys::Win32::System::Console::SetConsoleMode;
+diff --git a/codex-rs/tui/src/vscode_bridge.rs b/codex-rs/tui/src/vscode_bridge.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..affbe6e9b3593e15f78f2b0e84a544dc843df96f
+--- /dev/null
++++ b/codex-rs/tui/src/vscode_bridge.rs
+@@ -0,0 +1,99 @@
++#[cfg(windows)]
++mod platform {
++    use std::path::PathBuf;
++    use std::sync::Mutex;
++    use std::sync::OnceLock;
++
++    use windows_sys::Win32::System::Console::GetConsoleProcessList;
++
++    static LAST_STATE: Mutex<Option<(bool, bool)>> = Mutex::new(None);
++    static RECORD: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
++
++    fn record_path() -> Option<PathBuf> {
++        if std::env::var("TERM_PROGRAM").ok().as_deref() != Some("vscode") {
++            return None;
++        }
++        let root = PathBuf::from(std::env::var_os("LOCALAPPDATA")?)
++            .join("CodexCLIEditor")
++            .join("vscode-bridge");
++        std::fs::create_dir_all(&root).ok()?;
++        Some(root.join(format!("{}.json", std::process::id())))
++    }
++
++    fn console_process_ids() -> Vec<u32> {
++        let mut ids = vec![0_u32; 32];
++        loop {
++            let count =
++                unsafe { GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) } as usize;
++            if count == 0 {
++                return vec![std::process::id()];
++            }
++            if count <= ids.len() {
++                ids.truncate(count);
++                ids.sort_unstable();
++                ids.dedup();
++                return ids;
++            }
++            ids.resize(count, 0);
++        }
++    }
++
++    pub(super) fn set_input_state(prompt_active: bool, fullscreen_transcript: bool) {
++        let slot = RECORD.get_or_init(|| Mutex::new(record_path()));
++        let Ok(path) = slot.lock() else {
++            return;
++        };
++        let Some(path) = path.as_ref() else {
++            return;
++        };
++        let Ok(mut last) = LAST_STATE.lock() else {
++            return;
++        };
++        let state = (prompt_active, fullscreen_transcript);
++        if *last == Some(state) && path.exists() {
++            return;
++        }
++        let ids = console_process_ids()
++            .into_iter()
++            .map(|pid| pid.to_string())
++            .collect::<Vec<_>>()
++            .join(",");
++        let record = format!(
++            concat!(
++                "{{\"schema_version\":1,\"pid\":{},\"console_pids\":[{}],",
++                "\"prompt_active\":{},\"fullscreen_transcript\":{}}}\n",
++            ),
++            std::process::id(),
++            ids,
++            prompt_active,
++            fullscreen_transcript,
++        );
++        if std::fs::write(path, record).is_ok() {
++            *last = Some(state);
++        }
++    }
++
++    pub(super) fn finish() {
++        let Some(slot) = RECORD.get() else {
++            return;
++        };
++        let Ok(path) = slot.lock() else {
++            return;
++        };
++        if let Some(path) = path.as_ref() {
++            let _ = std::fs::remove_file(path);
++        }
++    }
++}
++
++pub(crate) fn set_input_state(prompt_active: bool, fullscreen_transcript: bool) {
++    #[cfg(windows)]
++    platform::set_input_state(prompt_active, fullscreen_transcript);
++    #[cfg(not(windows))]
++    let _ = (prompt_active, fullscreen_transcript);
++}
++
++pub(crate) fn finish() {
++    #[cfg(windows)]
++    platform::finish();
++}

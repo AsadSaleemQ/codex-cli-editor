@@ -15,7 +15,7 @@ Enhanced Codex requires an exact signed compatibility match. An explicit unsuppo
 
 ## Continuous validation
 
-The 0.172.0 candidate runs the clean and patched suites against the same upstream commit. The patched suite must preserve the clean failure list and ignored count and pass both additional Ctrl+A regression tests.
+The 0.180.0 candidate must run the clean and patched suites against the same upstream commit. CI measures the clean 0.180.0 suite against the prior failure allowlist, minimum pass count, and maximum ignored count, then compares the patched suite with that exact measurement. The release gate remains blocked until the new baseline is independently measured and reviewed. The patched suite must preserve the clean failure list and ignored count and pass both additional Ctrl+A regression tests.
 
 Every push and pull request must pass:
 
@@ -35,7 +35,7 @@ Current results are visible in [GitHub Actions](https://github.com/AsadSaleemQ/c
 
 ## Local checks
 
-For the 0.172.0 candidate, use Rust 1.99.1 and the Windows MSVC toolchain installed:
+For the 0.180.0 candidate, use Rust 1.99.1 and the Windows MSVC toolchain installed:
 
 ```powershell
 cargo fmt --all -- --check
@@ -58,6 +58,7 @@ A publication candidate is not complete until the exact downloadable bundle pass
 - clean per-user installation and healthy `status` / `doctor --json` results;
 - explicit, defaulted, restored, and literal-argument routes for Codex;
 - the complete desktop composer input contract, including mouse placement, drag selection, clipboard text and image paste, undo/redo, scrollback handoff, and prompt-boundary navigation;
+- with a nonempty draft, scroll terminal history using both mouse wheel and Page Up / Page Down, return to the prompt, and verify the draft remains intact and editable;
 - VS Code default-profile and named-profile companion installation;
 - fail-closed compatibility behavior for unsupported Codex versions;
 - signed update, retained-release rollback, and failure restoration;

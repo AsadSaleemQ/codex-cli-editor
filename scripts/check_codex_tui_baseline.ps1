@@ -2,10 +2,12 @@
 param(
     [Parameter(Mandatory)] [string] $UpstreamRoot,
     [string] $Toolchain = '1.99.1-x86_64-pc-windows-msvc',
-    [ValidateRange(0, 100)] [int] $AddedTests = 0
+    [ValidateRange(0, 100)] [int] $AddedTests = 0,
+    [switch] $MeasureCandidate
 )
 
 $ErrorActionPreference = 'Stop'
+if ($MeasureCandidate -and $AddedTests -ne 0) { throw 'Candidate measurement is only valid for the clean suite.' }
 $env:RUST_MIN_STACK = '16777216'
 $env:INSTA_WORKSPACE_ROOT = [IO.Path]::GetFullPath((Join-Path $UpstreamRoot 'codex-rs'))
 $env:INSTA_UPDATE = 'no'
@@ -15,7 +17,7 @@ $env:RUSTY_V8_SRC_BINDING_PATH = $v8.BindingPath
 $manifest = Join-Path $UpstreamRoot 'codex-rs\Cargo.toml'
 $expectedPath = Join-Path $UpstreamRoot '.codex-cli-editor-test-baseline.json'
 $commit = (& git -C $UpstreamRoot rev-parse HEAD).Trim()
-if ($LASTEXITCODE -ne 0 -or $commit -ne '3d86e43b075adeba2193ec5c22ac92f55afd82e6') { throw 'Unexpected upstream commit for the Windows test baseline.' }
+if ($LASTEXITCODE -ne 0 -or $commit -ne 'cc8ab2ea5654c15673ca3095fee461c88429a0c3') { throw 'Unexpected upstream commit for the Windows test baseline.' }
 if ($AddedTests -eq 0) {
     & git -C $UpstreamRoot diff --quiet HEAD -- codex-rs/tui
     if ($LASTEXITCODE -ne 0) { throw 'Measure the baseline before applying the TUI patch.' }
@@ -75,8 +77,15 @@ if ($planTest -in $actual -and $planFailure.Groups['body'].Value.Contains('app-s
 }
 if ($AddedTests -eq 0) {
     $reference = @(Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\compatibility\codex-tui-windows-baseline-failures.txt'))
-    if ($passed -ne 6220 -or $failed -ne $reference.Count -or $ignored -ne 7 -or
-        @(Compare-Object $reference @($actual)).Count -ne 0) { throw 'Clean Windows TUI suite differs from the recorded 0.172.0 baseline.' }
+    if ($MeasureCandidate) {
+        $newFailures = @($actual | Where-Object { $_ -notin $reference })
+        if ($passed -lt 6220 -or $ignored -gt 7 -or $failed -ne @($actual).Count -or $newFailures.Count -ne 0) {
+            throw "Candidate clean suite exceeds the prior baseline: $passed passed, $failed failed, $ignored ignored; new failures: $($newFailures -join ', ')."
+        }
+    } else {
+        if ($passed -ne 6220 -or $failed -ne $reference.Count -or $ignored -ne 7 -or
+            @(Compare-Object $reference @($actual)).Count -ne 0) { throw 'Clean Windows TUI suite differs from the prior baseline; measure and review the 0.180.0 baseline before release.' }
+    }
     [ordered]@{ commit = $commit; passed = $passed; failed = $failed; ignored = $ignored; failures = @($actual | Where-Object { $_ }) } |
         ConvertTo-Json | Set-Content -LiteralPath $expectedPath
     Write-Output "Measured clean Codex Windows baseline ($passed passed, $failed failed, $ignored ignored)."
