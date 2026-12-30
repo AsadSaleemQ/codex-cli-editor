@@ -1,0 +1,59 @@
+name: Verify VS Code extension
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'vscode-extension/**'
+      - 'scripts/build_vscode_extension.ps1'
+      - '.github/workflows/extension.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-vsix:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build twice and test the packaged extension
+        id: verify
+        shell: pwsh
+        run: |
+          $package = Get-Content -Raw -LiteralPath 'vscode-extension/package.json' | ConvertFrom-Json
+          $fileName = "codex-cli-editor-$($package.version).vsix"
+          $primary = Join-Path $env:RUNNER_TEMP "vsix-primary/$fileName"
+          $rebuild = Join-Path $env:RUNNER_TEMP "vsix-rebuild/$fileName"
+          ./scripts/build_vscode_extension.ps1 -OutputPath $primary
+          ./scripts/build_vscode_extension.ps1 -OutputPath $rebuild
+
+          $sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $primary).Hash
+          if ($sha256 -ne (Get-FileHash -Algorithm SHA256 -LiteralPath $rebuild).Hash) {
+            throw 'VSIX build is not reproducible'
+          }
+
+          $extracted = Join-Path $env:RUNNER_TEMP 'vsix-extracted'
+          [IO.Compression.ZipFile]::ExtractToDirectory($primary, $extracted)
+          $packagedTest = Join-Path $extracted 'extension/extension.test.js'
+          Copy-Item -LiteralPath 'vscode-extension/extension.test.js' -Destination $packagedTest
+          node $packagedTest
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged VSIX handler tests failed' }
+
+          $checksumPath = "$primary.sha256"
+          "$($sha256.ToLowerInvariant())  $fileName" | Set-Content -LiteralPath $checksumPath -Encoding ascii
+          "vsix=$primary" >> $env:GITHUB_OUTPUT
+          "checksum=$checksumPath" >> $env:GITHUB_OUTPUT
+      - name: Upload development VSIX
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: codex-cli-editor-development-vsix
+          path: |
+            ${{ steps.verify.outputs.vsix }}
+            ${{ steps.verify.outputs.checksum }}
+          retention-days: 30
+          if-no-files-found: error

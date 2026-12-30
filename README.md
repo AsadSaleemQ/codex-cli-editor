@@ -83,6 +83,10 @@ codex-cli-editor doctor
 
 The source repository intentionally excludes compiled release executables. Cloning the repository is for development, not installation.
 
+### Development VSIX
+
+Open a successful main-branch run of [Verify VS Code extension](https://github.com/AsadSaleemQ/codex-cli-editor/actions/workflows/extension.yml) and download **codex-cli-editor-development-vsix** from **Artifacts**. The download is available for 30 days and contains the VSIX and its SHA-256 checksum. Unzip it, compare `Get-FileHash -Algorithm SHA256 .\codex-cli-editor-0.4.2.vsix` with the hash in the adjacent `.sha256` file, then use **Extensions: Install from VSIX…** in VS Code. This installs the development extension separately from the signed Windows bundle.
+
 ## Choose how Codex launches
 
 | Goal | Command |
@@ -147,4 +151,4 @@ Codex CLI Editor is an independent modified build and is not affiliated with or 
 
 ## Status
 
-The 0.2.4 candidate targets Codex 0.180.0 and extension 0.4.2, including clickable terminal toolbar arrows for history navigation. The latest signed release remains 0.2.3 for Codex 0.172.0. The candidate has not yet received live terminal verification.
+The latest signed Windows release is 0.2.3 for Codex 0.172.0. The clickable terminal history arrows are available in the separate 0.4.2 development VSIX. The 0.2.4 candidate targets Codex 0.180.0 and failed the clean upstream Windows baseline. Live terminal verification for that candidate remains pending.
